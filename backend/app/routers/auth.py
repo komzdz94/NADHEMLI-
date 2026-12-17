@@ -27,6 +27,7 @@ def signup(
     email = payload.email.lower()
 
     existing_user = db.query(User).filter_by(email=email).first()
+
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
