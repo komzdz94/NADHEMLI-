@@ -1,58 +1,94 @@
-from pydantic import BaseModel, EmailStr
-from typing import Optional
-from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import (
+    hash_password,
+    verify_password,
+    create_access_token,
+)
+from app.models.models import User
+from app.schemas import SignupIn, LoginIn, TokenOut
+
+router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-class SignupIn(BaseModel):
-    full_name: str
-    email: EmailStr
-    password: str
+@router.post(
+    "/signup",
+    response_model=TokenOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def signup(
+    payload: SignupIn,
+    db: Session = Depends(get_db),
+):
+    email = payload.email.lower()
+
+    existing_user = db.query(User).filter_by(email=email).first()
+    if existing_user:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email already registered",
+        )
+
+    user = User(
+        full_name=payload.full_name,
+        email=email,
+        password_hash=hash_password(payload.password),
+    )
+
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    return TokenOut(
+        access_token=create_access_token(user.id)
+    )
 
 
-class LoginIn(BaseModel):
-    email: EmailStr
-    password: str
+@router.post("/login", response_model=TokenOut)
+def login(
+    payload: LoginIn,
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter_by(
+        email=payload.email.lower()
+    ).first()
+
+    if not user or not verify_password(
+        payload.password,
+        user.password_hash,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+        )
+
+    return TokenOut(
+        access_token=create_access_token(user.id)
+    )
 
 
-class TokenOut(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
+@router.post("/token", response_model=TokenOut)
+def oauth2_login(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter_by(
+        email=form_data.username.lower()
+    ).first()
 
+    if not user or not verify_password(
+        form_data.password,
+        user.password_hash,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+        )
 
-class CompanyIn(BaseModel):
-    name: str
-    legal_form: str
-    tax_regime: str
-    nif: Optional[str] = None
-    rc_number: Optional[str] = None
-    address: Optional[str] = None
-    capital: Optional[float] = None
-    # Path-specific, all optional: e.g. for BNC {"profession":"محامٍ","specialty":"...",
-    # "license_number":"..."}; for a Réel legal entity {"partners":[...],"workers_count":5}.
-    extra_info: Optional[dict] = None
-
-
-class CompanyUpdateIn(BaseModel):
-    name: Optional[str] = None
-    tax_regime: Optional[str] = None
-    nif: Optional[str] = None
-    rc_number: Optional[str] = None
-    address: Optional[str] = None
-    capital: Optional[float] = None
-    extra_info: Optional[dict] = None
-    reason: Optional[str] = None  # why this change was made, stored in the audit log
-
-
-class CompanyOut(BaseModel):
-    id: str
-    name: str
-    legal_form: str
-    tax_regime: str
-    nif: Optional[str]
-    rc_number: Optional[str]
-    address: Optional[str]
-    extra_info: dict
-    created_at: datetime
-
-    class Config:
-        from_attributes = True
+    return TokenOut(
+        access_token=create_access_token(user.id)
+    )
